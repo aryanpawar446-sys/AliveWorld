@@ -127,11 +127,9 @@ static void ParseIniFile(const char* iniPath) {
         char* key = p;
         char* val = eq + 1;
 
-        // Trim key trailing spaces
         char* kend = eq - 1;
         while (kend >= key && (*kend == ' ' || *kend == '\t')) *kend-- = '\0';
 
-        // Trim val leading/trailing spaces & comments
         while (*val == ' ' || *val == '\t') val++;
         char* vend = val;
         while (*vend && *vend != '\r' && *vend != '\n' && *vend != ';' && *vend != '#') vend++;
