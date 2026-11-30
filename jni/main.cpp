@@ -8,7 +8,7 @@
 #include <math.h>
 #include <time.h>
 
-MYMOD(aryanx.gtasa.aliveworld, AliveWorld, 1.2.1-Phase1, AryanX)
+MYMOD(aryanx.gtasa.aliveworld, AliveWorld, 1.2.3-Phase1, AryanX)
 
 // =========================================================
 // GTA SA Android 2.00 (ARMv7a) Structures & Offsets
@@ -56,7 +56,7 @@ enum eAnimFlags {
 };
 
 // =========================================================
-// Engine Symbols (Resolved via dlsym / AML)
+// Engine Symbols (Resolved safely via dlsym)
 // =========================================================
 static void* hGTASA = nullptr;
 
@@ -625,13 +625,11 @@ static void UpdateParkourShow(const CVector& playerPos, uint32_t now) {
 }
 
 // =========================================================
-// Main Loop Hook (CGame::Process)
+// Main Loop Tick (Called safely via libthreadfix / OS_ApplicationTick)
 // =========================================================
 static uint32_t gLastTickMs = 0;
 
-DECL_HOOKv(GameProcess) {
-    GameProcess();
-
+static void AliveWorld_Tick() {
     if (!gCfg.enabled || !pTimeMs || !FindPlayerPed) return;
     uint32_t now = *pTimeMs;
     if (now < 8000) return;
@@ -665,13 +663,21 @@ DECL_HOOKv(GameProcess) {
     }
 }
 
+// Hook OS_ApplicationTick PLT / GOT entry safely (never overwrites code inside OS_ApplicationTick)
+static void (*Orig_OS_ApplicationTick)(float dt) = nullptr;
+static void Hook_OS_ApplicationTick(float dt) {
+    if (Orig_OS_ApplicationTick) {
+        Orig_OS_ApplicationTick(dt);
+    }
+    AliveWorld_Tick();
+}
+
 // =========================================================
 // Entry Point
 // =========================================================
 extern "C" void OnModLoad() {
     srand((unsigned int)time(nullptr));
 
-    // Resolve IAML interface safely if not already injected into `aml`
     if (!aml) {
         void* hAML = dlopen("libAML.so", RTLD_NOLOAD);
         if (hAML) {
@@ -695,10 +701,10 @@ extern "C" void OnModLoad() {
     char logPath[384];
     snprintf(logPath, sizeof(logPath), "%s/AliveWorld.log", gConfigDir);
     gLogFile = fopen(logPath, "w");
-    LogMsg("=== AliveWorld v1.2.1-Phase1 Started | aml=%p ===", aml);
+    LogMsg("=== AliveWorld v1.2.3-Phase1 Started | aml=%p ===", aml);
 
     if (!aml) {
-        LogMsg("[ERROR] IAML interface is NULL! Cannot install hook safely.");
+        LogMsg("[ERROR] IAML interface is NULL!");
         return;
     }
 
@@ -724,11 +730,11 @@ extern "C" void OnModLoad() {
     SET_TO(RequestModel,       dlsym(hGTASA, "_ZN10CStreaming12RequestModelEii"));
     SET_TO(SetModelIsDeletable,dlsym(hGTASA, "_ZN10CStreaming19SetModelIsDeletableEi"));
 
-    void* symGameProcess = dlsym(hGTASA, "_ZN5CGame7ProcessEv");
-    if (symGameProcess) {
-        HOOK(GameProcess, symGameProcess);
-        LogMsg("[OK] Hooked CGame::Process | Ready for Parkour Phase-1 Test");
+    void* symTick = dlsym(hGTASA, "_Z18OS_ApplicationTickf");
+    if (symTick) {
+        aml->HookPLT(symTick, (void*)Hook_OS_ApplicationTick, (void**)&Orig_OS_ApplicationTick);
+        LogMsg("[OK] HookPLT OS_ApplicationTick=%p | Orig=%p", symTick, (void*)Orig_OS_ApplicationTick);
     } else {
-        LogMsg("[ERROR] Could not resolve _ZN5CGame7ProcessEv");
+        LogMsg("[ERROR] Could not resolve _Z18OS_ApplicationTickf");
     }
 }
