@@ -1,19 +1,28 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 #include <sys/mman.h>
 
 #ifndef PAGE_SIZE
 #define PAGE_SIZE 4096
 #endif
 
+// Official AML 1.3.0 ModInfo layout (fixed char arrays, NOT const char* pointers)
 struct ModInfo {
-    ModInfo(const char* guid, const char* name, const char* ver, const char* author)
-        : szGUID(guid), szName(name), szVersion(ver), szAuthor(author) {}
-    const char* szGUID;
-    const char* szName;
-    const char* szVersion;
-    const char* szAuthor;
+    char szGUID[48];
+    char szName[48];
+    char szVersion[24];
+    char szAuthor[48];
+    void* reserved[16];
+
+    ModInfo(const char* guid, const char* name, const char* ver, const char* author) {
+        memset(this, 0, sizeof(*this));
+        if (guid)   strncpy(szGUID, guid, sizeof(szGUID) - 1);
+        if (name)   strncpy(szName, name, sizeof(szName) - 1);
+        if (ver)    strncpy(szVersion, ver, sizeof(szVersion) - 1);
+        if (author) strncpy(szAuthor, author, sizeof(szAuthor) - 1);
+    }
 };
 
 class IAML {
@@ -35,15 +44,19 @@ public:
     virtual int         PlaceJMP(uintptr_t addr, uintptr_t dest) = 0;
     virtual int         PlaceRET(uintptr_t addr) = 0;
     virtual void*       GetLibHandle(const char* szLib) = 0;
+    virtual bool        HasMod(const char* szGUID) = 0;
+    virtual bool        HasModOfVersion(const char* szGUID, const char* szVersion) = 0;
 };
 
-extern IAML* aml;
+extern "C" IAML* aml;
 
 #define MYMOD(guid, name, ver, author) \
-    IAML* aml = nullptr; \
+    extern "C" IAML* aml = nullptr; \
     static ModInfo modinfoLocal(#guid, #name, #ver, #author); \
-    ModInfo* modinfo = &modinfoLocal; \
-    extern "C" ModInfo* __GetModInfo() { return modinfo; }
+    extern "C" ModInfo* modinfo = &modinfoLocal; \
+    extern "C" ModInfo* __GetModInfo() { return &modinfoLocal; } \
+    extern "C" void __SetAML(IAML* pAML) { if (pAML) aml = pAML; } \
+    extern "C" void __AML_SetInterface(IAML* pAML) { if (pAML) aml = pAML; }
 
 #define SET_TO(var, val) *(void**)(&var) = (void*)(val)
 #define DECL_HOOKv(name, ...) void (*name)(__VA_ARGS__); void HookOf_##name(__VA_ARGS__)
