@@ -93,4 +93,3 @@ jobs:
             libs/armeabi-v7a/libAliveWorld.so
             AliveWorld.ini
             alive_peds.txt
-            
