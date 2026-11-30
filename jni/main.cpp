@@ -1,4 +1,5 @@
 #include <mod/amlmod.h>
+#include <dlfcn.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,7 +8,7 @@
 #include <math.h>
 #include <time.h>
 
-MYMOD(aryanx.gtasa.aliveworld, AliveWorld, 1.2.0-Phase1, AryanX)
+MYMOD(aryanx.gtasa.aliveworld, AliveWorld, 1.2.1-Phase1, AryanX)
 
 // =========================================================
 // GTA SA Android 2.00 (ARMv7a) Structures & Offsets
@@ -45,7 +46,6 @@ struct CPedPool {
     int32_t  m_nFirstFree;
 };
 
-// GTA SA CAnimBlendAssociation Flags
 enum eAnimFlags {
     ANIM_RUNNING          = 0x01,
     ANIM_LOOP             = 0x02,
@@ -56,10 +56,9 @@ enum eAnimFlags {
 };
 
 // =========================================================
-// Engine Symbols (Resolved via AML)
+// Engine Symbols (Resolved via dlsym / AML)
 // =========================================================
-static uintptr_t pGTASA = 0;
-static void*     hGTASA = nullptr;
+static void* hGTASA = nullptr;
 
 static uint32_t*  pTimeMs = nullptr;
 static CPedPool** ppPedPool = nullptr;
@@ -79,6 +78,7 @@ static void (*SetModelIsDeletable)(int modelId) = nullptr;
 // Configuration (Parsed directly from AliveWorld.ini)
 // =========================================================
 static FILE* gLogFile = nullptr;
+static char  gConfigDir[256] = "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa/configs";
 
 struct ModSettings {
     bool  enabled              = true;
@@ -176,11 +176,11 @@ static void LoadModelWhitelistOnce() {
         return;
     }
 
-    char fullPath[320];
+    char fullPath[384];
     if (gCfg.whitelistFile[0] == '/')
         snprintf(fullPath, sizeof(fullPath), "%s", gCfg.whitelistFile);
     else
-        snprintf(fullPath, sizeof(fullPath), "%s/%s", aml->GetConfigPath(), gCfg.whitelistFile);
+        snprintf(fullPath, sizeof(fullPath), "%s/%s", gConfigDir, gCfg.whitelistFile);
 
     FILE* fp = fopen(fullPath, "r");
     if (!fp) {
@@ -671,36 +671,60 @@ DECL_HOOKv(GameProcess) {
 extern "C" void OnModLoad() {
     srand((unsigned int)time(nullptr));
 
-    char iniPath[256];
-    snprintf(iniPath, sizeof(iniPath), "%s/AliveWorld.ini", aml->GetConfigPath());
+    // Resolve IAML interface safely if not already injected into `aml`
+    if (!aml) {
+        void* hAML = dlopen("libAML.so", RTLD_NOLOAD);
+        if (hAML) {
+            IAML** pGlobalAML = (IAML**)dlsym(hAML, "aml");
+            if (pGlobalAML && *pGlobalAML) aml = *pGlobalAML;
+            if (!aml) {
+                IAML* (*fnGetAML)() = (IAML*(*)())dlsym(hAML, "GetAML");
+                if (fnGetAML) aml = fnGetAML();
+            }
+        }
+    }
+
+    if (aml && aml->GetConfigPath()) {
+        snprintf(gConfigDir, sizeof(gConfigDir), "%s", aml->GetConfigPath());
+    }
+
+    char iniPath[384];
+    snprintf(iniPath, sizeof(iniPath), "%s/AliveWorld.ini", gConfigDir);
     ParseIniFile(iniPath);
 
-    char logPath[256];
-    snprintf(logPath, sizeof(logPath), "%s/AliveWorld.log", aml->GetConfigPath());
+    char logPath[384];
+    snprintf(logPath, sizeof(logPath), "%s/AliveWorld.log", gConfigDir);
     gLogFile = fopen(logPath, "w");
-    LogMsg("=== AliveWorld v1.2.0-Phase1 (Parkour + Spectators Test) ===");
+    LogMsg("=== AliveWorld v1.2.1-Phase1 Started | aml=%p ===", aml);
 
-    pGTASA = aml->GetLib("libGTASA.so");
-    hGTASA = aml->GetLibHandle("libGTASA.so");
-    if (!pGTASA || !hGTASA) {
-        LogMsg("[ERROR] libGTASA.so not found!");
+    if (!aml) {
+        LogMsg("[ERROR] IAML interface is NULL! Cannot install hook safely.");
         return;
     }
 
-    SET_TO(pTimeMs,            aml->GetSym(hGTASA, "_ZN6CTimer22m_snTimeInMillisecondsE"));
-    SET_TO(ppPedPool,          aml->GetSym(hGTASA, "_ZN6CPools11ms_pPedPoolE"));
-    SET_TO(FindPlayerPed,      aml->GetSym(hGTASA, "_Z13FindPlayerPedi"));
-    SET_TO(GetModelInfoByName, aml->GetSym(hGTASA, "_ZN10CModelInfo12GetModelInfoEPKcPi"));
-    SET_TO(GetAnimBlock,       aml->GetSym(hGTASA, "_ZN12CAnimManager17GetAnimationBlockEPKc"));
-    SET_TO(GetAnimBlockIndex,  aml->GetSym(hGTASA, "_ZN12CAnimManager22GetAnimationBlockIndexEPKc"));
-    SET_TO(GetAnimation,       aml->GetSym(hGTASA, "_ZN12CAnimManager12GetAnimationEPKcPK10CAnimBlock"));
-    SET_TO(BlendAnimHier,      aml->GetSym(hGTASA, "_ZN12CAnimManager14BlendAnimationEP7RpClumpP19CAnimBlendHierarchyif"));
-    SET_TO(AddAnimBlockRef,    aml->GetSym(hGTASA, "_ZN12CAnimManager15AddAnimBlockRefEi"));
-    SET_TO(RemoveAnimBlockRef, aml->GetSym(hGTASA, "_ZN12CAnimManager18RemoveAnimBlockRefEi"));
-    SET_TO(RequestModel,       aml->GetSym(hGTASA, "_ZN10CStreaming12RequestModelEii"));
-    SET_TO(SetModelIsDeletable,aml->GetSym(hGTASA, "_ZN10CStreaming19SetModelIsDeletableEi"));
+    hGTASA = dlopen("libGTASA.so", RTLD_NOLOAD);
+    if (!hGTASA) {
+        hGTASA = aml->GetLibHandle("libGTASA.so");
+    }
+    if (!hGTASA) {
+        LogMsg("[ERROR] libGTASA.so handle not found!");
+        return;
+    }
 
-    void* symGameProcess = aml->GetSym(hGTASA, "_ZN5CGame7ProcessEv");
+    SET_TO(pTimeMs,            dlsym(hGTASA, "_ZN6CTimer22m_snTimeInMillisecondsE"));
+    SET_TO(ppPedPool,          dlsym(hGTASA, "_ZN6CPools11ms_pPedPoolE"));
+    SET_TO(FindPlayerPed,      dlsym(hGTASA, "_Z13FindPlayerPedi"));
+    SET_TO(GetModelInfoByName, dlsym(hGTASA, "_ZN10CModelInfo12GetModelInfoEPKcPi"));
+    SET_TO(GetAnimBlock,       dlsym(hGTASA, "_ZN12CAnimManager17GetAnimationBlockEPKc"));
+    SET_TO(GetAnimBlockIndex,  dlsym(hGTASA, "_ZN12CAnimManager22GetAnimationBlockIndexEPKc"));
+    SET_TO(GetAnimation,       dlsym(hGTASA, "_ZN12CAnimManager12GetAnimationEPKcPK10CAnimBlock"));
+    SET_TO(BlendAnimHier,      dlsym(hGTASA, "_ZN12CAnimManager14BlendAnimationEP7RpClumpP19CAnimBlendHierarchyif"));
+    SET_TO(AddAnimBlockRef,    dlsym(hGTASA, "_ZN12CAnimManager15AddAnimBlockRefEi"));
+    SET_TO(RemoveAnimBlockRef, dlsym(hGTASA, "_ZN12CAnimManager18RemoveAnimBlockRefEi"));
+    SET_TO(RequestModel,       dlsym(hGTASA, "_ZN10CStreaming12RequestModelEii"));
+    SET_TO(SetModelIsDeletable,dlsym(hGTASA, "_ZN10CStreaming19SetModelIsDeletableEi"));
+
+    void* symGameProcess = dlsym(hGTASA, "_ZN5CGame7ProcessEv");
     if (symGameProcess) {
         HOOK(GameProcess, symGameProcess);
         LogMsg("[OK] Hooked CGame::Process | Ready for Parkour Phase-1 Test");
