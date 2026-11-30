@@ -8,7 +8,7 @@
 #define PAGE_SIZE 4096
 #endif
 
-// Official AML 1.3.0 ModInfo layout (fixed char arrays, NOT const char* pointers)
+// Official AML 1.3.0 ModInfo layout
 struct ModInfo {
     char szGUID[48];
     char szName[48];
@@ -25,6 +25,7 @@ struct ModInfo {
     }
 };
 
+// Exact IAML vtable order matching AML 1.3.0 (libAML.so)
 class IAML {
 public:
     virtual const char* GetCurrentGame() = 0;
