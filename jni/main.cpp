@@ -1,10 +1,9 @@
 #include <mod/amlmod.h>
-#include <mod/logger.h>
-#include <mod/config.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <math.h>
 #include <time.h>
 
@@ -77,10 +76,9 @@ static void (*RequestModel)(int modelId, int flags) = nullptr;
 static void (*SetModelIsDeletable)(int modelId) = nullptr;
 
 // =========================================================
-// Configuration (AliveWorld.ini)
+// Configuration (Parsed directly from AliveWorld.ini)
 // =========================================================
-static Config* cfg = nullptr;
-static FILE*   gLogFile = nullptr;
+static FILE* gLogFile = nullptr;
 
 struct ModSettings {
     bool  enabled              = true;
@@ -111,6 +109,52 @@ static void LogMsg(const char* fmt, ...) {
     fprintf(gLogFile, "\n");
     fflush(gLogFile);
     va_end(args);
+}
+
+static void ParseIniFile(const char* iniPath) {
+    FILE* fp = fopen(iniPath, "r");
+    if (!fp) return;
+
+    char line[256];
+    while (fgets(line, sizeof(line), fp)) {
+        char* p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '\0' || *p == '\r' || *p == '\n' || *p == ';' || *p == '#' || *p == '[') continue;
+
+        char* eq = strchr(p, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char* key = p;
+        char* val = eq + 1;
+
+        // Trim key trailing spaces
+        char* kend = eq - 1;
+        while (kend >= key && (*kend == ' ' || *kend == '\t')) *kend-- = '\0';
+
+        // Trim val leading/trailing spaces & comments
+        while (*val == ' ' || *val == '\t') val++;
+        char* vend = val;
+        while (*vend && *vend != '\r' && *vend != '\n' && *vend != ';' && *vend != '#') vend++;
+        vend--;
+        while (vend >= val && (*vend == ' ' || *vend == '\t')) vend--;
+        *(vend + 1) = '\0';
+
+        if      (!strcasecmp(key, "Enabled"))              gCfg.enabled = (atoi(val) != 0);
+        else if (!strcasecmp(key, "EnableLogging"))        gCfg.enableLogging = (atoi(val) != 0);
+        else if (!strcasecmp(key, "UseModelWhitelist"))    gCfg.useModelWhitelist = (atoi(val) != 0);
+        else if (!strcasecmp(key, "ModelWhitelistFile") && val[0]) {
+            snprintf(gCfg.whitelistFile, sizeof(gCfg.whitelistFile), "%s", val);
+        }
+        else if (!strcasecmp(key, "GlobalCooldownMinSec")) gCfg.globalCooldownMinSec = atoi(val);
+        else if (!strcasecmp(key, "GlobalCooldownMaxSec")) gCfg.globalCooldownMaxSec = atoi(val);
+        else if (!strcasecmp(key, "SameComboCooldownSec")) gCfg.comboCooldownSec = atoi(val);
+        else if (!strcasecmp(key, "RequireWalkingPed"))    gCfg.requireWalkingPed = (atoi(val) != 0);
+        else if (!strcasecmp(key, "EnableSpectators"))     gCfg.enableSpectators = (atoi(val) != 0);
+        else if (!strcasecmp(key, "MaxSpectators"))        gCfg.maxSpectators = atoi(val);
+        else if (!strcasecmp(key, "IfpBaseId"))            gCfg.ifpBaseId = atoi(val);
+        else if (!strcasecmp(key, "PedStride"))            gCfg.pedStride = (int)strtol(val, nullptr, 0);
+    }
+    fclose(fp);
 }
 
 // =========================================================
@@ -215,7 +259,6 @@ static inline void SetEntityHeading(void* entity, float headingRad) {
         mat->up.x    = -s; mat->up.y    = c; mat->up.z    = 0.0f;
         mat->at.x    = 0.0f; mat->at.y  = 0.0f; mat->at.z  = 1.0f;
     }
-    // Also set ped current & aiming rotation fields in CPed
     *(float*)((uintptr_t)entity + 0x564) = headingRad;
     *(float*)((uintptr_t)entity + 0x568) = headingRad;
 }
@@ -254,12 +297,11 @@ static inline int RandRange(int mn, int mx) {
 
 // =========================================================
 // Exact Keyframe-Timed Parkour Chains (From parkour_ifp_timings.txt)
-// Bone-count matched (37-bone with 37-bone, 22-bone with 22-bone)
 // =========================================================
 struct AnimStep {
     const char* animName;
     uint32_t    durationMs;
-    float       forwardPush; // Gentle forward velocity during airborne/roll clips
+    float       forwardPush;
 };
 
 struct ParkourCombo {
@@ -269,7 +311,6 @@ struct ParkourCombo {
 };
 
 static const ParkourCombo kCombos[] = {
-    // 1. 37-bone B-Twist Combo (900ms + 700ms + 467ms = 2067ms)
     {
         "BTwist_Combo", 3,
         {
@@ -278,7 +319,6 @@ static const ParkourCombo kCombos[] = {
             {"finish_b-twist", 467, 0.03f}
         }
     },
-    // 2. 37-bone Accuracy Flip Combo (1000ms + 733ms + 733ms = 2466ms)
     {
         "Accuracy_Combo", 3,
         {
@@ -287,7 +327,6 @@ static const ParkourCombo kCombos[] = {
             {"finish_accuracy",  733, 0.02f}
         }
     },
-    // 3. 37-bone Backflip -> Roll Exit (1533ms + 933ms + 1367ms = 3833ms)
     {
         "Backflip360_Roll", 3,
         {
@@ -296,7 +335,6 @@ static const ParkourCombo kCombos[] = {
             {"roll",            1367, 0.06f}
         }
     },
-    // 4. 37-bone Frontflip -> Roll Exit (800ms + 633ms + 1367ms = 2800ms)
     {
         "Frontflip_Roll", 3,
         {
@@ -305,7 +343,6 @@ static const ParkourCombo kCombos[] = {
             {"roll",            1367, 0.06f}
         }
     },
-    // 5. 22-bone Handstand Showoff (3167ms + 3333ms + 1667ms = 8167ms)
     {
         "OneHandstand_Show", 3,
         {
@@ -314,7 +351,6 @@ static const ParkourCombo kCombos[] = {
             {"finish_handstand", 1667, 0.00f}
         }
     },
-    // 6. 37-bone Standing Round-Backflip720 (3167ms self-contained)
     {
         "Round_Backflip720", 1,
         {
@@ -384,8 +420,6 @@ static bool PlaySmoothOneShot(void* ped, const char* ifpName, const char* animNa
     void* hier = GetAnimation(animName, block);
     if (!hier) return false;
 
-    // ANIM_DELETE_FADED_OUT (0x04) | ANIM_FADEOUT_WHENDONE (0x08) = 0x0C
-    // Ensures NO loop and automatic smooth return to normal walking task on completion!
     int flags = ANIM_DELETE_FADED_OUT | ANIM_FADEOUT_WHENDONE;
     BlendAnimHier(clump, hier, flags, blendDelta);
     return true;
@@ -405,7 +439,6 @@ static void EndParkourShow(const char* reason) {
     if (!gShow.active) return;
     LogMsg("[SHOW END] %s | Reason=%s", kCombos[gShow.comboIdx].name, reason);
 
-    // Release spectators cleanly so they resume walking
     for (int i = 0; i < gShow.spectatorCount; ++i) {
         ReleaseBlockRef(gShow.spectators[i].blockIdx);
         gShow.spectators[i].ped = nullptr;
@@ -441,7 +474,6 @@ static void* FindWalkingPerformer(void* player, const CVector& playerPos) {
         float dist = Dist2D(pos, playerPos);
         if (dist < gCfg.minSpawnDist || dist > gCfg.maxSpawnDist) continue;
 
-        // Require ped to be actively walking on foot so approach looks natural
         if (gCfg.requireWalkingPed && Speed2D(ped) < 0.012f) continue;
 
         candidates[count++] = ped;
@@ -473,7 +505,6 @@ static void GatherSpectators(void* player, void* performer, const CVector& perfP
         float d = Dist2D(sPos, perfPos);
         if (d < 2.2f || d > gCfg.spectatorRadius) continue;
 
-        // Stop spectator & turn their face toward performer
         CVector* vel = GetEntityVelocity(ped);
         vel->x = 0.0f;
         vel->y = 0.0f;
@@ -483,7 +514,6 @@ static void GatherSpectators(void* player, void* performer, const CVector& perfP
         float lookHeading = atan2f(-dx, dy);
         SetEntityHeading(ped, lookHeading);
 
-        // Play cheering/clapping reaction (auto-fades out when done)
         SpectatorSlot& slot = gShow.spectators[gShow.spectatorCount];
         slot.ped = ped;
         slot.blockIdx = -1;
@@ -506,7 +536,6 @@ static void GatherSpectators(void* player, void* performer, const CVector& perfP
 // Start & Update Parkour Chain
 // =========================================================
 static bool StartParkourShow(void* player, void* performer, uint32_t now) {
-    // Pick eligible combo (not repeated immediately)
     int eligible[8];
     int eligCount = 0;
     for (int i = 0; i < kComboCount; ++i) {
@@ -528,7 +557,6 @@ static bool StartParkourShow(void* player, void* performer, uint32_t now) {
     gShow.parkourBlockIdx = -1;
     gShow.spectatorCount = 0;
 
-    // Blend smoothly from normal walk (blendDelta = 6.0f) into step 0
     if (!PlaySmoothOneShot(performer, "parkour", combo.steps[0].animName, 6.0f, &gShow.parkourBlockIdx)) {
         gShow.active = false;
         gShow.performer = nullptr;
@@ -565,7 +593,6 @@ static void UpdateParkourShow(const CVector& playerPos, uint32_t now) {
     const AnimStep& cur = combo.steps[gShow.currentStep];
     uint32_t elapsed = now - gShow.stepStartMs;
 
-    // Apply gentle forward momentum for airborne flips/rolls so ped doesn't flip in place
     if (cur.forwardPush != 0.0f) {
         float h = GetEntityHeading(gShow.performer);
         CVector* vel = GetEntityVelocity(gShow.performer);
@@ -573,7 +600,6 @@ static void UpdateParkourShow(const CVector& playerPos, uint32_t now) {
         vel->y =  cosf(h) * cur.forwardPush;
     }
 
-    // Keep spectators facing performer while watching
     for (int i = 0; i < gShow.spectatorCount; ++i) {
         void* sp = gShow.spectators[i].ped;
         if (!sp || GetPedHealth(sp) <= 10.0f) continue;
@@ -584,7 +610,6 @@ static void UpdateParkourShow(const CVector& playerPos, uint32_t now) {
         SetEntityHeading(sp, atan2f(-(perfPos.x - sPos.x), (perfPos.y - sPos.y)));
     }
 
-    // Transition to next step slightly before clip end (60ms overlap) for seamless keyframe blend
     uint32_t triggerMs = (cur.durationMs > 80) ? (cur.durationMs - 60) : cur.durationMs;
     if (elapsed >= triggerMs) {
         int nextStep = gShow.currentStep + 1;
@@ -596,7 +621,6 @@ static void UpdateParkourShow(const CVector& playerPos, uint32_t now) {
                    combo.name, nextStep + 1, combo.stepCount,
                    combo.steps[nextStep].animName, combo.steps[nextStep].durationMs);
         } else {
-            // Final step finished -> ANIM_FADEOUT_WHENDONE (0x0C) hands control back to normal walk!
             EndParkourShow("Completed naturally -> Resumed walk");
         }
     }
@@ -618,7 +642,6 @@ DECL_HOOKv(GameProcess) {
         LoadModelWhitelistOnce();
     }
 
-    // Update at ~20Hz (every 50ms) so exact millisecond step transitions never miss a frame
     if (now - gLastTickMs < 50) return;
     gLastTickMs = now;
 
@@ -626,7 +649,6 @@ DECL_HOOKv(GameProcess) {
     if (!player) return;
     CVector playerPos = GetEntityPos(player);
 
-    // Pre-stream parkour.ifp silently in background so first stunt is instant
     EnsureBlockLoaded("parkour", nullptr);
 
     if (gShow.active) {
@@ -646,34 +668,14 @@ DECL_HOOKv(GameProcess) {
 }
 
 // =========================================================
-// Config & Entry Point
+// Entry Point
 // =========================================================
-static void LoadConfig() {
-    cfg = new Config("AliveWorld");
-    gCfg.enabled              = cfg->GetBool("General", "Enabled", true);
-    gCfg.enableLogging        = cfg->GetBool("General", "EnableLogging", true);
-
-    gCfg.useModelWhitelist    = cfg->GetBool("Whitelist", "UseModelWhitelist", true);
-    const char* wf            = cfg->GetString("Whitelist", "ModelWhitelistFile", "alive_peds.txt");
-    if (wf && wf[0]) {
-        snprintf(gCfg.whitelistFile, sizeof(gCfg.whitelistFile), "%s", wf);
-    }
-
-    gCfg.globalCooldownMinSec = cfg->GetInt("ParkourTest", "GlobalCooldownMinSec", 15);
-    gCfg.globalCooldownMaxSec = cfg->GetInt("ParkourTest", "GlobalCooldownMaxSec", 30);
-    gCfg.comboCooldownSec     = cfg->GetInt("ParkourTest", "SameComboCooldownSec", 45);
-    gCfg.requireWalkingPed    = cfg->GetBool("ParkourTest", "RequireWalkingPed", true);
-    gCfg.enableSpectators     = cfg->GetBool("ParkourTest", "EnableSpectators", true);
-    gCfg.maxSpectators        = cfg->GetInt("ParkourTest", "MaxSpectators", 2);
-
-    gCfg.ifpBaseId            = cfg->GetInt("Advanced", "IfpBaseId", 25575);
-    gCfg.pedStride            = cfg->GetInt("Advanced", "PedStride", 0x7A4);
-    cfg->Save();
-}
-
 extern "C" void OnModLoad() {
     srand((unsigned int)time(nullptr));
-    LoadConfig();
+
+    char iniPath[256];
+    snprintf(iniPath, sizeof(iniPath), "%s/AliveWorld.ini", aml->GetConfigPath());
+    ParseIniFile(iniPath);
 
     char logPath[256];
     snprintf(logPath, sizeof(logPath), "%s/AliveWorld.log", aml->GetConfigPath());
